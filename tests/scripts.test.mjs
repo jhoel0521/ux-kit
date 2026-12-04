@@ -582,3 +582,50 @@ test('scan: --include and --exclude apply in every mode', () => {
     assert.deepEqual([...new Set(r.findings.map((f) => f.file))], ['src/a.html']);
   });
 });
+
+test('tokens --from-tailwind: a Tailwind v4 CSS file is read like --from-css, a failure exits non-zero', () => {
+  withTempDir((dir) => {
+    write(dir, 'global.css', '@import "tailwindcss";\n@theme { --color-accent: #5980a6; --color-canvas: #ffffff; }\n');
+    write(dir, 'plain.css', 'body{color:red}');
+    const r = cli('tokens.mjs', ['--from-tailwind', 'global.css'], dir);
+    assert.equal(r.code, 0, r.err);
+    const t = JSON.parse(r.out);
+    assert.equal(t.primitive.color.accent.$value, '#5980a6');
+    assert.equal(t.semantic.light.color.bg.$value, '{primitive.color.canvas}');
+    assert.equal(t.semantic.light.color.action.$value, '{primitive.color.accent}');
+    assert.ok(t.$extensions['ux-kit.roles-pending'].includes('focus'));
+    assert.ok(!t.$extensions['ux-kit.roles-pending'].includes('bg'));
+    assert.notEqual(cli('tokens.mjs', ['--from-tailwind', 'plain.css'], dir).code, 0);
+  });
+});
+
+test('detect: a stray page does not make the root of a monorepo an app', () => {
+  withTempDir((dir) => {
+    write(dir, 'package.json', '{"devDependencies":{"husky":"1"}}');
+    write(dir, 'apps/web/a/package.json', '{"dependencies":{"astro":"1"}}');
+    write(dir, 'apps/web/b/package.json', '{"dependencies":{"astro":"1"}}');
+    write(dir, 'docs/export.html', '<html><body><div>x</div></body></html>');
+    assert.deepEqual(detect(dir).apps.map((a) => a.path), ['apps/web/a', 'apps/web/b']);
+  });
+});
+
+test('detect: a backend that serves HTML from code is flagged, not silently left out', () => {
+  withTempDir((dir) => {
+    write(dir, 'apps/api/svc/package.json', '{"dependencies":{"@nestjs/core":"1"}}');
+    write(dir, 'apps/api/svc/src/login.ts', 'export const page = `<!doctype html><html><form></form></html>`;');
+    write(dir, 'apps/api/other/package.json', '{"dependencies":{"@nestjs/core":"1"}}');
+    write(dir, 'apps/api/other/src/a.ts', 'export const a = 1;');
+    const r = detect(dir);
+    assert.deepEqual(r.apps, []);
+    const svc = r.projectsWithoutUi.find((p) => p.path === 'apps/api/svc');
+    assert.deepEqual(svc.htmlInCode, ['apps/api/svc/src/login.ts']);
+    assert.match(cli('detect.mjs', ['.', '--md'], dir).out, /`apps\/api\/svc` .*HTML served from code in `apps\/api\/svc\/src\/login\.ts`/);
+    assert.deepEqual(r.projectsWithoutUi.find((p) => p.path === 'apps/api/other').htmlInCode, []);
+  });
+});
+
+test('templates: stored with LF and .gitattributes keeps them LF', () => {
+  assert.match(readFileSync(join(ROOT, '.gitattributes'), 'utf8'), /eol=lf/);
+  const blob = execFileSync('git', ['show', 'HEAD:skills/ux-init/assets/templates/config.yaml'], { cwd: ROOT, encoding: 'utf8' });
+  assert.ok(!blob.includes('\r'));
+});

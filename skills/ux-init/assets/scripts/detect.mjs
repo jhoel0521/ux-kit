@@ -13,7 +13,7 @@ import { isLibraryFolder, thirdPartyReason } from './third-party.mjs';
 
 const SKIP = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'out', 'vendor', 'Pods', '.gradle', 'target',
   '.dart_tool', 'coverage', '.venv', 'venv', '__pycache__', '.idea', '.turbo', 'storybook-static', 'DerivedData',
-  '.svelte-kit', '.nuxt', '.output', 'bin', 'obj', '.ux', '.claude', '.agents', '.expo', 'generated']);
+  '.svelte-kit', '.nuxt', '.output', 'bin', 'obj', '.ux', '.claude', '.agents', '.expo', 'generated', 'graphify-out']);
 
 const NPM = {
   react: ['framework', 'react'], next: ['framework', 'next'], vue: ['framework', 'vue'], nuxt: ['framework', 'nuxt'],
@@ -169,6 +169,9 @@ function pagesApp(files, root) {
 // Paths written to .ux/config.yaml use "/" on every OS so the file is portable.
 const portable = (p) => p.split(sep).join('/');
 
+const HTML_IN_CODE = /<!doctype\s+html|<html[\s>]/i;
+const CODE_EXT = new Set(['.ts', '.js', '.mjs', '.cjs']);
+
 export function detect(rootArg) {
   const root = resolve(rootArg); // absolute, so "." and "./" behave like any other root
   const files = walk(root);
@@ -193,7 +196,9 @@ export function detect(rootArg) {
   const projectDirs = [...new Set([...manifestDirs, root])].sort((x, y) => y.length - x.length);
   const nearest = (f) => projectDirs.find((d) => f.startsWith(d + sep)) ?? root;
   const noStack = (dir) => apps.has(dir) && !apps.get(dir).framework.size && !apps.get(dir).platforms.size;
+  const subApps = [...apps.entries()].some(([d, a]) => d !== root && (a.framework.size || a.platforms.size));
   for (const dir of new Set([root, ...discarded.keys(), ...[...apps.keys()].filter(noStack)])) {
+    if (dir === root && subApps) continue; // a stray page next to real apps does not make the root an app
     if (apps.has(dir) && !noStack(dir)) continue;
     if (dir !== root && isLibraryFolder(portable(relative(root, dir)))) continue;
     const found = pagesApp(files.filter((f) => nearest(f) === dir), root);
@@ -233,7 +238,13 @@ export function detect(rootArg) {
   // a root package.json with tooling only (husky, lint) next to sub-projects is a wrapper; a root whose manifest was discarded is shown
   const wrapper = (p) => p.path === '.' && projects.length > 1 && !discarded.has(p.dir) && manifestsOf.get(p.dir).every((m) => m === 'package.json');
   const projectsWithoutUi = projects.filter((p) => !kept.has(p.path) && !wrapper(p))
-    .map((p) => ({ name: basename(p.dir), path: p.path, reason: discarded.get(p.dir) ?? `no UI stack found in ${[...new Set(manifestsOf.get(p.dir))].join(', ')} and no pages` }))
+    .map((p) => {
+      const htmlInCode = files.filter((f) => nearest(f) === p.dir && CODE_EXT.has(extname(f).toLowerCase()) && !/\.(?:test|spec)\./.test(basename(f)) && HTML_IN_CODE.test(read(f, 20000)))
+        .map((f) => portable(relative(root, f))).slice(0, 5);
+      const reason = discarded.get(p.dir) ?? `no UI stack found in ${[...new Set(manifestsOf.get(p.dir))].join(', ')} and no pages`;
+      const hint = htmlInCode.length ? `; HTML served from code in ${htmlInCode.map((f) => `\`${f}\``).join(', ')} — if those are real screens, add the app to config.yaml by hand` : '';
+      return { name: basename(p.dir), path: p.path, reason: reason + hint, htmlInCode };
+    })
     .sort((x, y) => x.path.localeCompare(y.path));
   return { root: rootArg, monorepo: list.length > 1 || hasProjectFolders, apps: list, projectsWithoutUi,
     hasUx: existsSync(join(root, '.ux', 'config.yaml')), hasStandardTokens: existsSync(join(root, '.ux', 'standard', 'tokens.json')),
